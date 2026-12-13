@@ -14,7 +14,6 @@ WEB_LOG="$LOG_DIR/web.log"
 BACKEND_PORT="${TOONFLOW_DEV_BACKEND_PORT:-3100}"
 FRONTEND_PORT="${TOONFLOW_DEV_FRONTEND_PORT:-5180}"
 ENV_FILE="${TOONFLOW_DEV_ENV_FILE:-$REPO_ROOT/.env.dev.local}"
-REBUILD=0
 
 log() { printf '\033[36m[dev]\033[0m %s\n' "$*"; }
 warn() { printf '\033[33m[dev]\033[0m %s\n' "$*"; }
@@ -26,7 +25,7 @@ usage() {
   ./scripts/dev.sh
   ./scripts/dev.sh --backend-port=3100 --frontend-port=5180
   ./scripts/dev.sh --env-file=.env.dev.local
-  ./scripts/dev.sh --rebuild
+  ./scripts/dev.sh --rebuild   # 兼容旧用法；依赖、插件与 Web 现在每次启动都会自动重建
   TOONFLOW_DEV_DATA_DIR=.local/dev-data ./scripts/dev.sh
 
 默认读取仓库根目录 .env.dev.local；模板见 scripts/dev.env.example。
@@ -39,7 +38,7 @@ for arg in "$@"; do
     --backend-port=*) BACKEND_PORT="${arg#*=}" ;;
     --frontend-port=*) FRONTEND_PORT="${arg#*=}" ;;
     --env-file=*) ENV_FILE="${arg#*=}" ;;
-    --rebuild) REBUILD=1 ;;
+    --rebuild) ;;
     -h|--help) usage; exit 0 ;;
     *) die "未知参数：${arg}" ;;
   esac
@@ -114,22 +113,36 @@ export no_proxy="$NO_PROXY"
 
 mkdir -p "$DATA_DIR" "$LOG_DIR"
 
-if [ ! -d "$REPO_ROOT/node_modules" ]; then
-  log "安装依赖（bun install --frozen-lockfile）..."
-  (cd "$REPO_ROOT" && bun install --frozen-lockfile)
-fi
+log "安装依赖（bun install --frozen-lockfile）..."
+(cd "$REPO_ROOT" && bun install --frozen-lockfile)
 
-if [ "$REBUILD" = "1" ] || [ ! -d "$REPO_ROOT/build/tools" ] || [ -z "$(ls -A "$REPO_ROOT/build/tools" 2>/dev/null)" ] \
-  || [ ! -d "$REPO_ROOT/build/nodes" ] || [ -z "$(ls -A "$REPO_ROOT/build/nodes" 2>/dev/null)" ] \
-  || [ ! -d "$REPO_ROOT/build/ext" ] || [ -z "$(ls -A "$REPO_ROOT/build/ext" 2>/dev/null)" ]; then
-  log "构建内置节点、工具与扩展（首次较慢）..."
-  (cd "$REPO_ROOT" && bun run dev:plugins)
-fi
+log "构建内置节点、工具与扩展（每次启动自动重建，新增插件自动补齐）..."
+(cd "$REPO_ROOT" && bun run dev:plugins)
 
-if [ "${TOONFLOW_DEV_MULTITENANT:-0}" = "1" ] && { [ "$REBUILD" = "1" ] || [ ! -d "$REPO_ROOT/build/web" ] || [ -z "$(ls -A "$REPO_ROOT/build/web" 2>/dev/null)" ]; }; then
+if [ "${TOONFLOW_DEV_MULTITENANT:-0}" = "1" ]; then
   log "构建 Web（多租户创作入口需要静态资源）..."
   (cd "$REPO_ROOT" && bun run --filter '@toonflow/web' build)
 fi
+
+# 用构建产物内容生成修订号，服务端据此把新增或变化的内置插件同步到当前数据目录。
+log "计算插件修订号..."
+TOONFLOW_DEV_PLUGIN_REVISION="$(cd "$REPO_ROOT" && bun -e '
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+const hash = createHash("sha256");
+for (const root of ["build/nodes", "build/tools", "build/ext"]) {
+  let names = [];
+  try { names = readdirSync(root).sort(); } catch { continue; }
+  for (const name of names) {
+    const path = join(root, name);
+    if (!statSync(path).isFile()) continue;
+    hash.update(root).update("\0").update(name).update("\0").update(readFileSync(path)).update("\0");
+  }
+}
+console.log(hash.digest("hex"));
+')"
+export TOONFLOW_DEV_PLUGIN_REVISION
 
 log "写入测试数据（模型、账号、示例项目）..."
 (cd "$REPO_ROOT" && bun --env-file "$ENV_FILE" scripts/dev-seed.ts)

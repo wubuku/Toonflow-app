@@ -413,7 +413,8 @@ async function seedUserBalance(userId: string) {
   const current = await billing.read(userId);
   const existing = Number(current.wallets.find(wallet => wallet.currency === "CNY")?.balance ?? "0");
   if (existing < Number(value)) {
-    await billing.credit({ userId, currency: "CNY", amount: String(Number(value) - existing), requestId: randomUUID(), note: "本地 dev 测试余额" });
+    const delta = (Number(value) - existing).toFixed(6).replace(/\.?0+$/, "");
+    await billing.credit({ userId, currency: "CNY", amount: delta || "0", requestId: randomUUID(), note: "本地 dev 测试余额" });
   }
   return value;
 }
